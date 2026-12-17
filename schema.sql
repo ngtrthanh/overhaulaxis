@@ -10,3 +10,12 @@ CREATE TABLE IF NOT EXISTS sessions(sid TEXT PRIMARY KEY, username TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, resource TEXT NOT NULL, detail TEXT NOT NULL, at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS jobs_package ON jobs(package_id);
 CREATE INDEX IF NOT EXISTS daily_day ON daily(day,kind);
+
+CREATE TABLE IF NOT EXISTS project_calendar(project_id INTEGER PRIMARY KEY REFERENCES projects(id), shifts TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS job_schedule(job_id INTEGER PRIMARY KEY REFERENCES jobs(id), start TEXT NOT NULL, hours REAL NOT NULL CHECK(hours>0 AND hours<=840));
+CREATE TABLE IF NOT EXISTS dependencies(predecessor INTEGER NOT NULL REFERENCES jobs(id), successor INTEGER NOT NULL REFERENCES jobs(id), lag REAL NOT NULL DEFAULT 0 CHECK(lag>=0 AND lag<=840), PRIMARY KEY(predecessor,successor), CHECK(predecessor<>successor));
+CREATE TABLE IF NOT EXISTS job_steps(id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id), seq INTEGER NOT NULL, title TEXT NOT NULL, hours REAL NOT NULL CHECK(hours>0), status TEXT NOT NULL DEFAULT 'not_started', UNIQUE(job_id,seq));
+CREATE TABLE IF NOT EXISTS shift_alloc(job_id INTEGER NOT NULL REFERENCES jobs(id), day TEXT NOT NULL, shift TEXT NOT NULL, internal INTEGER NOT NULL CHECK(internal>=0), external INTEGER NOT NULL CHECK(external>=0), PRIMARY KEY(job_id,day,shift));
+CREATE TABLE IF NOT EXISTS shift_capacity(project_id INTEGER NOT NULL REFERENCES projects(id), department TEXT NOT NULL, day TEXT NOT NULL, shift TEXT NOT NULL, internal INTEGER NOT NULL CHECK(internal>=0), external INTEGER NOT NULL CHECK(external>=0), PRIMARY KEY(project_id,department,day,shift));
+CREATE TABLE IF NOT EXISTS shift_reports(id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id), step_id INTEGER REFERENCES job_steps(id), day TEXT NOT NULL, shift TEXT NOT NULL, progress INTEGER CHECK(progress BETWEEN 0 AND 100), status TEXT NOT NULL, internal INTEGER NOT NULL CHECK(internal>=0), external INTEGER NOT NULL CHECK(external>=0), remarks TEXT NOT NULL, actor TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS shift_report_job ON shift_reports(job_id,day,shift,id);

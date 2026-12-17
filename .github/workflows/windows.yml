@@ -18,13 +18,16 @@ jobs:
         run: |
           go mod tidy
           go test ./...
+      - name: Check embedded JavaScript syntax
+        run: |
+          python3 -c "import re,pathlib; pathlib.Path('/tmp/workspace.js').write_text(re.search(r'<script>(.*?)</script>',pathlib.Path('workspace.html').read_text(),re.S).group(1))"
+          node --check /tmp/workspace.js
       - name: Cross-compile Windows amd64
         run: |
           mkdir -p dist
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/overhaulaxis.exe .
-          cp config.yaml README.md dist/
           cd dist && sha256sum overhaulaxis.exe > SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: OverhaulAxis-Windows-amd64
+          name: OverhaulAxis-v0.2.0-Windows-amd64
           path: dist/

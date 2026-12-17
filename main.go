@@ -31,6 +31,12 @@ import (
 var schema string
 //go:embed index.html
 var page []byte
+//go:embed workspace.html
+var workspace []byte
+//go:embed static/ui.css
+var uiCSS []byte
+//go:embed static/ui.js
+var uiJS []byte
 type Config struct {
  Host string `yaml:"host"`
  Port int `yaml:"port"`
@@ -65,7 +71,7 @@ func config() Config {
 }
 func main(){
  exe,e:=os.Executable();check(e);check(os.Chdir(filepath.Dir(exe)))
- if len(os.Args)>1&&os.Args[1]=="--version"{fmt.Println("OverhaulAxis 0.1.0");return}
+ if len(os.Args)>1&&os.Args[1]=="--version"{fmt.Println("OverhaulAxis 0.2.0");return}
  c:=config();check(os.MkdirAll(filepath.Dir(c.Database),0700));db,e:=sql.Open("sqlite",c.Database);check(e);db.SetMaxOpenConns(1);defer db.Close()
  _,e=db.Exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; "+schema);check(e)
  var count int;check(db.QueryRow("SELECT COUNT(*) FROM users").Scan(&count))
@@ -95,8 +101,11 @@ func (a *App) serve(w http.ResponseWriter,r *http.Request){
  w.Header().Set("Content-Security-Policy","default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
  host,_,e:=net.SplitHostPort(r.RemoteAddr);ip,ie:=netip.ParseAddr(host);ok:=false;if e==nil&&ie==nil{for _,p:=range a.nets{if p.Contains(ip.Unmap()){ok=true;break}}};if !ok{fail(w,403,"IP not allowed");return}
  path:=r.URL.Path;m:=r.Method
- if path=="/"&&m=="GET"{w.Header().Set("Content-Type","text/html; charset=utf-8");w.Write(page);return}
- if path=="/health"&&m=="GET"{out(w,map[string]any{"status":"ok","version":"0.1.0"});return}
+ if m=="GET"&&path=="/static/ui.css"{w.Header().Set("Content-Type","text/css; charset=utf-8");w.Write(uiCSS);return}
+ if m=="GET"&&path=="/static/ui.js"{w.Header().Set("Content-Type","text/javascript; charset=utf-8");w.Write(uiJS);return}
+ if path=="/"&&m=="GET"{w.Header().Set("Content-Type","text/html; charset=utf-8");w.Write(workspace);return}
+ if path=="/legacy"&&m=="GET"{w.Header().Set("Content-Type","text/html; charset=utf-8");w.Write(page);return}
+ if path=="/health"&&m=="GET"{out(w,map[string]any{"status":"ok","version":"0.2.0"});return}
  if path=="/auth/login"&&m=="POST"{if !a.verifier.CSRFAllowed(m,true,r.Header.Get("Origin")){fail(w,403,"origin not allowed");return};var v struct{Username,Password string};if !read(w,r,&v){return};var u User;var hash string
  e:=a.db.QueryRow("SELECT username,name,role,scope,password_hash FROM users WHERE username=? AND enabled=1",v.Username).Scan(&u.Username,&u.Name,&u.Role,&u.Scope,&hash);if e!=nil||bcrypt.CompareHashAndPassword([]byte(hash),[]byte(v.Password))!=nil{a.audit(v.Username,"login-denied","auth","");fail(w,401,"invalid credentials");return};sid:=random(24);exp:=time.Now().Add(15*time.Minute).Unix();if _,e=a.db.Exec("INSERT INTO sessions VALUES(?,?,?,0)",sid,u.Username,exp);e!=nil{fail(w,500,"session error");return}
  http.SetCookie(w,&http.Cookie{Name:"mf_token",Value:a.token(u,sid,exp),Path:"/",HttpOnly:true,Secure:r.TLS!=nil,SameSite:http.SameSiteLaxMode,MaxAge:900});a.audit(u.Username,"login","auth","");out(w,u);return}
@@ -124,7 +133,9 @@ func (a *App) serve(w http.ResponseWriter,r *http.Request){
  if path=="/api/users"&&m=="POST"&&u.Role=="admin"{var v struct{Username,Name,Role,Scope,Password string};if !read(w,r,&v){return};_,ok:=policy[v.Role];if !ok||v.Username==""||len(v.Password)<12||v.Username=="admin"||((v.Role=="manager"||v.Role=="supervisor"||v.Role=="staff")&&strings.TrimSpace(v.Scope)==""){fail(w,400,"invalid account, role, scope or password");return};h,e:=bcrypt.GenerateFromPassword([]byte(v.Password),12);if e!=nil{fail(w,400,"invalid password");return};a.write(w,u,"user-create",v.Username,"INSERT INTO users(username,name,role,scope,password_hash) VALUES(?,?,?,?,?)",v.Username,v.Name,v.Role,v.Scope,string(h));return}
  if path=="/api/users/disable"&&m=="POST"&&u.Role=="admin"{var v struct{Username string};if !read(w,r,&v){return};if v.Username=="admin"{fail(w,400,"bootstrap admin cannot be disabled");return};a.write(w,u,"user-disable",v.Username,"UPDATE users SET enabled=0 WHERE username=?",v.Username);return}
  if path=="/api/audit"&&m=="GET"&&u.Role=="admin"{a.query(w,"SELECT * FROM audit ORDER BY id DESC LIMIT 2000");return}
- if path=="/api/status"&&m=="GET"&&u.Role=="admin"{out(w,map[string]any{"version":"0.1.0","uptime_seconds":int(time.Since(a.started).Seconds()),"database":a.cfg.Database});return}
+ if path=="/api/status"&&m=="GET"&&u.Role=="admin"{out(w,map[string]any{"version":"0.2.0","uptime_seconds":int(time.Since(a.started).Seconds()),"database":a.cfg.Database});return}
+ if a.workbookRoute(w,r,u){return}
+ if a.planner(w,r,u){return}
  a.audit(u.Username,"denied",path,m);fail(w,403,"permission denied or unknown endpoint")
 }
 func (a *App) query(w http.ResponseWriter,q string,args ...any){rows,e:=a.db.Query(q,args...);if e!=nil{fail(w,500,"query failed");return};defer rows.Close();cols,_:=rows.Columns();result:=[]map[string]any{};for rows.Next(){v:=make([]any,len(cols));ptr:=make([]any,len(cols));for i:=range v{ptr[i]=&v[i]};if rows.Scan(ptr...)!=nil{fail(w,500,"scan failed");return};m:=map[string]any{};for i,k:=range cols{if b,ok:=v[i].([]byte);ok{m[k]=string(b)}else{m[k]=v[i]}};result=append(result,m)};if rows.Err()!=nil{fail(w,500,"query incomplete");return};out(w,result)}
@@ -146,5 +157,9 @@ func (a *App) clone(old int,title,start,end,actor string)(int64,error){
  if _,e=tx.Exec("UPDATE packages SET end=max(end,?) WHERE project_id=?",end,id);e!=nil{return 0,e}
  if _,e=tx.Exec("INSERT INTO jobs(package_id,source_row,no,equipment,content,contractor,supervisor,force) SELECT np.id,j.id,j.no,j.equipment,j.content,j.contractor,j.supervisor,j.force FROM jobs j JOIN packages p ON p.id=j.package_id JOIN packages np ON np.name=p.name AND np.project_id=? WHERE p.project_id=?",id,old);e!=nil{return 0,e}
  if _,e=tx.Exec("INSERT INTO daily SELECT nj.id,date(d.day,?),d.kind,d.raw FROM daily d JOIN jobs nj ON nj.source_row=d.job_id JOIN packages p ON p.id=nj.package_id WHERE p.project_id=? AND d.kind='plan' AND date(d.day,?) BETWEEN p.start AND p.end",offset,id,offset);e!=nil{return 0,e}
+ if _,e=tx.Exec("INSERT INTO project_calendar SELECT ?,shifts FROM project_calendar WHERE project_id=?",id,old);e!=nil{return 0,e}
+ if _,e=tx.Exec("INSERT INTO job_schedule SELECT nj.id,date(z.start,?),z.hours FROM job_schedule z JOIN jobs nj ON nj.source_row=z.job_id JOIN packages p ON p.id=nj.package_id WHERE p.project_id=?",offset,id);e!=nil{return 0,e}
+ if _,e=tx.Exec("INSERT INTO dependencies SELECT a.id,b.id,d.lag FROM dependencies d JOIN jobs a ON a.source_row=d.predecessor JOIN jobs b ON b.source_row=d.successor JOIN packages p ON p.id=a.package_id JOIN packages q ON q.id=b.package_id WHERE p.project_id=? AND q.project_id=?",id,id);e!=nil{return 0,e}
+ if _,e=tx.Exec("INSERT INTO job_steps(job_id,seq,title,hours) SELECT nj.id,z.seq,z.title,z.hours FROM job_steps z JOIN jobs nj ON nj.source_row=z.job_id JOIN packages p ON p.id=nj.package_id WHERE p.project_id=?",id);e!=nil{return 0,e}
  if _,e=tx.Exec("INSERT INTO audit(actor,action,resource,detail) VALUES(?,?,?,?)",actor,"clone",strconv.FormatInt(id,10),strconv.Itoa(old));e!=nil{return 0,e};return id,tx.Commit()
 }
