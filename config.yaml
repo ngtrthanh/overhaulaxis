@@ -1,0 +1,13 @@
+# Safe local defaults. For LAN set host, exact CIDR whitelist, origins, TLS cert/key.
+host: 127.0.0.1
+port: 8097
+host_whitelist:
+  - 127.0.0.1/32
+  - ::1/128
+allowed_origins:
+  - http://127.0.0.1:8097
+  - http://localhost:8097
+database: data/overhaulaxis.db
+tls_cert: ""
+tls_key: ""
+allow_insecure_lan: false

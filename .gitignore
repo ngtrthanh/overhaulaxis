@@ -1,0 +1,13 @@
+*.exe
+*.db
+*.db-*
+data/
+backups/
+bootstrap-password.txt
+config.local.yaml
+*.xls
+*.xlsx
+*.pem
+*.key
+*.zip
+import-bundle*.json
