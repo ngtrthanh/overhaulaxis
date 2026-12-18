@@ -41,7 +41,7 @@ func(a *App)planner(w http.ResponseWriter,r *http.Request,u User)bool{
   }
  }
  if m!="POST"{fail(w,403,"permission denied");return true}
- var v struct{ProjectID,JobID,Version,Predecessor,StepID,Seq,Internal,External int; Start,End,Day,Shift,Department,Title,Status,Remarks string; Hours,Lag float64; Progress *int; Remove bool; Shifts []Shift}
+ var v struct{Predecessors []struct{ID int;Lag float64}; ProjectID,JobID,Version,Predecessor,StepID,Seq,Internal,External int; Start,End,Day,Shift,Department,Title,Status,Remarks string; Hours,Lag float64; Progress *int; Remove bool; Shifts []Shift}
  if !read(w,r,&v){return true}
  perm:="job:plan";if key=="reports"{perm="job:actual";if v.Status=="accepted"{perm="job:accept"}}
  if !a.can(u,perm){fail(w,403,"permission denied");return true}
@@ -77,6 +77,19 @@ func(a *App)planner(w http.ResponseWriter,r *http.Request,u User)bool{
   if e!=nil||v.Version!=version||state=="closed"||status=="accepted"{fail(w,409,"out of scope, stale version or locked job");return true}
   if key!="reports"&&state!="draft"{return reject("plan frozen; project must be draft")}
   switch key{
+  case "task-plan":
+   if !validDate(v.Start)||v.Start<start||v.Start>end||v.Hours<=0||v.Hours>840||len(v.Predecessors)>100{return reject("invalid task plan")}
+   seen:=map[int]bool{}
+   for _,pred:=range v.Predecessors{
+    if pred.ID==v.JobID||pred.ID<1||pred.Lag<0||pred.Lag>840||seen[pred.ID]{return reject("invalid or duplicate predecessor")}
+    seen[pred.ID]=true
+    var n int;e=tx.QueryRow("SELECT count(*) FROM jobs j JOIN packages p ON p.id=j.package_id WHERE j.id=? AND p.project_id=? AND "+scopeSQL,pred.ID,pid,g,s).Scan(&n);if e!=nil||n!=1{return reject("predecessor outside project or scope")}
+    e=tx.QueryRow("WITH RECURSIVE reachable(id) AS(SELECT successor FROM dependencies WHERE predecessor=? UNION SELECT d.successor FROM dependencies d JOIN reachable r ON d.predecessor=r.id) SELECT count(*) FROM reachable WHERE id=?",v.JobID,pred.ID).Scan(&n);if e!=nil||n>0{return reject("dependency cycle")}
+   }
+   // Replace only links visible to this user. Cross-department links outside scope remain untouched.
+   _,e=tx.Exec("DELETE FROM dependencies WHERE successor=? AND predecessor IN (SELECT j.id FROM jobs j JOIN packages p ON p.id=j.package_id WHERE p.project_id=? AND "+scopeSQL+")",v.JobID,pid,g,s)
+   if e==nil{for _,pred:=range v.Predecessors{_,e=tx.Exec("INSERT INTO dependencies(predecessor,successor,lag) VALUES(?,?,?)",pred.ID,v.JobID,pred.Lag);if e!=nil{break}}}
+   if e==nil{_,e=tx.Exec("INSERT INTO job_schedule VALUES(?,?,?) ON CONFLICT(job_id) DO UPDATE SET start=excluded.start,hours=excluded.hours",v.JobID,v.Start,v.Hours)}
   case "schedule":
    if !validDate(v.Start)||v.Start<start||v.Start>end||v.Hours<=0||v.Hours>840{return reject("invalid planned start or duration")}
    _,e=tx.Exec("INSERT INTO job_schedule VALUES(?,?,?) ON CONFLICT(job_id) DO UPDATE SET start=excluded.start,hours=excluded.hours",v.JobID,v.Start,v.Hours)

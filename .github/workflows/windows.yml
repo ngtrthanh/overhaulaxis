@@ -29,5 +29,5 @@ jobs:
           cd dist && sha256sum overhaulaxis.exe > SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: OverhaulAxis-v0.2.0-Windows-amd64
+          name: OverhaulAxis-v0.3.0-Windows-amd64
           path: dist/
