@@ -71,7 +71,7 @@ func config() Config {
 }
 func main(){
  exe,e:=os.Executable();check(e);check(os.Chdir(filepath.Dir(exe)))
- if len(os.Args)>1&&os.Args[1]=="--version"{fmt.Println("OverhaulAxis 0.3.0");return}
+ if len(os.Args)>1&&os.Args[1]=="--version"{fmt.Println("OverhaulAxis 0.3.1");return}
  c:=config();check(os.MkdirAll(filepath.Dir(c.Database),0700));db,e:=sql.Open("sqlite",c.Database);check(e);db.SetMaxOpenConns(1);defer db.Close()
  _,e=db.Exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; "+schema);check(e)
  var count int;check(db.QueryRow("SELECT COUNT(*) FROM users").Scan(&count))
@@ -105,7 +105,7 @@ func (a *App) serve(w http.ResponseWriter,r *http.Request){
  if m=="GET"&&path=="/static/ui.js"{w.Header().Set("Content-Type","text/javascript; charset=utf-8");w.Write(uiJS);return}
  if path=="/"&&m=="GET"{w.Header().Set("Content-Type","text/html; charset=utf-8");w.Write(workspace);return}
  if path=="/legacy"&&m=="GET"{w.Header().Set("Content-Type","text/html; charset=utf-8");w.Write(page);return}
- if path=="/health"&&m=="GET"{out(w,map[string]any{"status":"ok","version":"0.3.0"});return}
+ if path=="/health"&&m=="GET"{out(w,map[string]any{"status":"ok","version":"0.3.1"});return}
  if path=="/auth/login"&&m=="POST"{if !a.verifier.CSRFAllowed(m,true,r.Header.Get("Origin")){fail(w,403,"origin not allowed");return};var v struct{Username,Password string};if !read(w,r,&v){return};var u User;var hash string
  e:=a.db.QueryRow("SELECT username,name,role,scope,password_hash FROM users WHERE username=? AND enabled=1",v.Username).Scan(&u.Username,&u.Name,&u.Role,&u.Scope,&hash);if e!=nil||bcrypt.CompareHashAndPassword([]byte(hash),[]byte(v.Password))!=nil{a.audit(v.Username,"login-denied","auth","");fail(w,401,"invalid credentials");return};sid:=random(24);exp:=time.Now().Add(15*time.Minute).Unix();if _,e=a.db.Exec("INSERT INTO sessions VALUES(?,?,?,0)",sid,u.Username,exp);e!=nil{fail(w,500,"session error");return}
  http.SetCookie(w,&http.Cookie{Name:"mf_token",Value:a.token(u,sid,exp),Path:"/",HttpOnly:true,Secure:r.TLS!=nil,SameSite:http.SameSiteLaxMode,MaxAge:900});a.audit(u.Username,"login","auth","");out(w,u);return}
@@ -133,7 +133,7 @@ func (a *App) serve(w http.ResponseWriter,r *http.Request){
  if path=="/api/users"&&m=="POST"&&u.Role=="admin"{var v struct{Username,Name,Role,Scope,Password string};if !read(w,r,&v){return};_,ok:=policy[v.Role];if !ok||v.Username==""||len(v.Password)<12||v.Username=="admin"||((v.Role=="manager"||v.Role=="supervisor"||v.Role=="staff")&&strings.TrimSpace(v.Scope)==""){fail(w,400,"invalid account, role, scope or password");return};h,e:=bcrypt.GenerateFromPassword([]byte(v.Password),12);if e!=nil{fail(w,400,"invalid password");return};a.write(w,u,"user-create",v.Username,"INSERT INTO users(username,name,role,scope,password_hash) VALUES(?,?,?,?,?)",v.Username,v.Name,v.Role,v.Scope,string(h));return}
  if path=="/api/users/disable"&&m=="POST"&&u.Role=="admin"{var v struct{Username string};if !read(w,r,&v){return};if v.Username=="admin"{fail(w,400,"bootstrap admin cannot be disabled");return};a.write(w,u,"user-disable",v.Username,"UPDATE users SET enabled=0 WHERE username=?",v.Username);return}
  if path=="/api/audit"&&m=="GET"&&u.Role=="admin"{a.query(w,"SELECT * FROM audit ORDER BY id DESC LIMIT 2000");return}
- if path=="/api/status"&&m=="GET"&&u.Role=="admin"{out(w,map[string]any{"version":"0.3.0","uptime_seconds":int(time.Since(a.started).Seconds()),"database":a.cfg.Database});return}
+ if path=="/api/status"&&m=="GET"&&u.Role=="admin"{out(w,map[string]any{"version":"0.3.1","uptime_seconds":int(time.Since(a.started).Seconds()),"database":a.cfg.Database});return}
  if a.nativeProject(w,r,u){return}
  if a.workbookRoute(w,r,u){return}
  if a.planner(w,r,u){return}
