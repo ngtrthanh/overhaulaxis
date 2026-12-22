@@ -31,3 +31,6 @@ The default screen is now a compact MS Project-inspired task sheet with ID, task
 
 ## v0.3.1 — Site overview in the Windows workspace
 Tiến độ opens the department Gantt using the signed-in Go session, working-hour CPM and SQLite data. Use Gantt for dependency editing and shift zoom. Progress averages reported jobs only. Peak is the largest sum of visible allocations per date and shift. Nút thắt includes blocked jobs, missing schedules, overruns and jobs allocated to overloaded shifts within the current filters. No data exchange with hosted D1. Existing configuration, login and DB schema remain unchanged. Run node tests/board.cjs for the overview smoke test.
+
+## v0.4.0 — Windows tray / TKP overview
+Uses the existing v0.3.1 Site-inspired Tiến độ board already in this repository, with local Go/SQLite and IAM. The hosted Site source was not available for exact comparison or porting. Windows build uses GUI subsystem and native tray menu, opens local UI on launch, logs to overhaulaxis.log, and shuts down HTTP gracefully on Exit. No config or database schema changes. Existing TLS configuration is retained. Replace only overhaulaxis.exe after exiting and backing up the existing data directory. Browser and native Windows runtime validation remain required.

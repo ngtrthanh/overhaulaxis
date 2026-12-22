@@ -26,9 +26,9 @@ jobs:
       - name: Cross-compile Windows amd64
         run: |
           mkdir -p dist
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/overhaulaxis.exe .
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/overhaulaxis.exe .
           cd dist && sha256sum overhaulaxis.exe > SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: OverhaulAxis-v0.3.1-Windows-amd64
+          name: OverhaulAxis-v0.4.0-Windows-amd64
           path: dist/

@@ -2,6 +2,7 @@ package main
 
 import (
  "crypto/ed25519"
+ "crypto/tls"
  "crypto/rand"
  "database/sql"
  _ "embed"
@@ -62,16 +63,17 @@ type Job struct { No string `json:"no"`; Equipment string `json:"equipment"`; Co
 type Package struct { Name string `json:"name"`; Department string `json:"department"`; Capacity int `json:"capacity"`; Start string `json:"start"`; End string `json:"end"`; Metadata string `json:"metadata"`; Jobs []Job `json:"jobs"` }
 type Project struct { Title string `json:"title"`; Source string `json:"source"`; SourceHash string `json:"source_hash"`; Start string `json:"start"`; End string `json:"end"`; Revision string `json:"revision"`; Packages []Package `json:"packages"` }
 type Bundle struct { Projects []Project `json:"projects"` }
-func check(e error) {if e!=nil {log.Fatal(e)}}
+func check(e error) {if e!=nil {desktopError(e);os.Exit(1)}}
 func random(n int) string { b:=make([]byte,n); _,e:=rand.Read(b);check(e);return hex.EncodeToString(b)}
 func config() Config {
  c:=Config{Host:"127.0.0.1",Port:8097,Whitelist:[]string{"127.0.0.1/32","::1/128"},Origins:[]string{"http://127.0.0.1:8097","http://localhost:8097"},Database:"data/overhaulaxis.db"}
  b,e:=os.ReadFile("config.yaml");if os.IsNotExist(e){b,e=yaml.Marshal(c);check(e);check(os.WriteFile("config.yaml",b,0600));return c};check(e)
- d:=yaml.NewDecoder(strings.NewReader(string(b)));d.KnownFields(true);check(d.Decode(&c));if c.Port<1||c.Port>65535||c.Host==""||len(c.Whitelist)==0||c.Database=="" {log.Fatal("invalid server config")};return c
+ d:=yaml.NewDecoder(strings.NewReader(string(b)));d.KnownFields(true);check(d.Decode(&c));if c.Port<1||c.Port>65535||c.Host==""||len(c.Whitelist)==0||c.Database=="" {check(errors.New("invalid server config"))};return c
 }
 func main(){
  exe,e:=os.Executable();check(e);check(os.Chdir(filepath.Dir(exe)))
- if len(os.Args)>1&&os.Args[1]=="--version"{fmt.Println("OverhaulAxis 0.3.1");return}
+ logPath:=filepath.Join(filepath.Dir(exe),"overhaulaxis.log");lf,e:=os.OpenFile(logPath,os.O_CREATE|os.O_APPEND|os.O_WRONLY,0600);check(e);defer lf.Close();log.SetOutput(io.MultiWriter(lf,os.Stderr))
+ if len(os.Args)>1&&os.Args[1]=="--version"{fmt.Println("OverhaulAxis 0.4.0");return}
  c:=config();check(os.MkdirAll(filepath.Dir(c.Database),0700));db,e:=sql.Open("sqlite",c.Database);check(e);db.SetMaxOpenConns(1);defer db.Close()
  _,e=db.Exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; "+schema);check(e)
  var count int;check(db.QueryRow("SELECT COUNT(*) FROM users").Scan(&count))
@@ -81,10 +83,15 @@ func main(){
  a:=&App{db:db,cfg:c,key:key,verifier:ver,started:time.Now()}
  for _,s:=range c.Whitelist{p,e:=netip.ParsePrefix(s);if e!=nil {ip,e:=netip.ParseAddr(s);check(e);p=netip.PrefixFrom(ip,ip.BitLen())};a.nets=append(a.nets,p)}
  if len(os.Args)==3&&os.Args[1]=="--import"{f,e:=os.Open(os.Args[2]);check(e);defer f.Close();var b Bundle;check(json.NewDecoder(io.LimitReader(f,64<<20)).Decode(&b));n,e:=a.importBundle(b,"local-cli");check(e);fmt.Printf("Imported %d projects\n",n);return}
- if c.TLSCert==""&&c.TLSKey==""&&!c.AllowInsecureLAN&&c.Host!="127.0.0.1"&&c.Host!="::1"&&c.Host!="localhost"{log.Fatal("LAN binding requires TLS or explicit allow_insecure_lan: true (isolated pilot only)")}
+ if c.TLSCert==""&&c.TLSKey==""&&!c.AllowInsecureLAN&&c.Host!="127.0.0.1"&&c.Host!="::1"&&c.Host!="localhost"{check(errors.New("LAN binding requires TLS or explicit allow_insecure_lan: true (isolated pilot only)"))}
  srv:=&http.Server{Addr:net.JoinHostPort(c.Host,strconv.Itoa(c.Port)),Handler:http.HandlerFunc(a.serve),ReadHeaderTimeout:5*time.Second,ReadTimeout:90*time.Second,WriteTimeout:90*time.Second,IdleTimeout:60*time.Second,MaxHeaderBytes:1<<20}
  log.Printf("OverhaulAxis http(s)://%s",srv.Addr)
- if c.TLSCert!=""||c.TLSKey!=""{check(srv.ListenAndServeTLS(c.TLSCert,c.TLSKey))};check(srv.ListenAndServe())
+ ln,e:=net.Listen("tcp",srv.Addr);check(e);defer ln.Close()
+ scheme:="http";if c.TLSCert!=""||c.TLSKey!=""{scheme="https";cert,e:=tls.LoadX509KeyPair(c.TLSCert,c.TLSKey);check(e);ln=tls.NewListener(ln,&tls.Config{Certificates:[]tls.Certificate{cert},MinVersion:tls.VersionTLS12,NextProtos:[]string{"http/1.1"}})}
+ browserHost:=c.Host;if browserHost=="0.0.0.0"||browserHost=="::"{browserHost="localhost"}
+ url:=scheme+"://"+net.JoinHostPort(browserHost,strconv.Itoa(c.Port))+"/"
+ dataDir,e:=filepath.Abs(filepath.Dir(c.Database));check(e)
+ check(runDesktop(srv,ln,url,dataDir,logPath,true))
 }
 func out(w http.ResponseWriter,v any){w.Header().Set("Content-Type","application/json");json.NewEncoder(w).Encode(v)}
 func fail(w http.ResponseWriter,n int,s string){w.WriteHeader(n);out(w,map[string]string{"error":s})}
@@ -105,7 +112,7 @@ func (a *App) serve(w http.ResponseWriter,r *http.Request){
  if m=="GET"&&path=="/static/ui.js"{w.Header().Set("Content-Type","text/javascript; charset=utf-8");w.Write(uiJS);return}
  if path=="/"&&m=="GET"{w.Header().Set("Content-Type","text/html; charset=utf-8");w.Write(workspace);return}
  if path=="/legacy"&&m=="GET"{w.Header().Set("Content-Type","text/html; charset=utf-8");w.Write(page);return}
- if path=="/health"&&m=="GET"{out(w,map[string]any{"status":"ok","version":"0.3.1"});return}
+ if path=="/health"&&m=="GET"{out(w,map[string]any{"status":"ok","version":"0.4.0"});return}
  if path=="/auth/login"&&m=="POST"{if !a.verifier.CSRFAllowed(m,true,r.Header.Get("Origin")){fail(w,403,"origin not allowed");return};var v struct{Username,Password string};if !read(w,r,&v){return};var u User;var hash string
  e:=a.db.QueryRow("SELECT username,name,role,scope,password_hash FROM users WHERE username=? AND enabled=1",v.Username).Scan(&u.Username,&u.Name,&u.Role,&u.Scope,&hash);if e!=nil||bcrypt.CompareHashAndPassword([]byte(hash),[]byte(v.Password))!=nil{a.audit(v.Username,"login-denied","auth","");fail(w,401,"invalid credentials");return};sid:=random(24);exp:=time.Now().Add(15*time.Minute).Unix();if _,e=a.db.Exec("INSERT INTO sessions VALUES(?,?,?,0)",sid,u.Username,exp);e!=nil{fail(w,500,"session error");return}
  http.SetCookie(w,&http.Cookie{Name:"mf_token",Value:a.token(u,sid,exp),Path:"/",HttpOnly:true,Secure:r.TLS!=nil,SameSite:http.SameSiteLaxMode,MaxAge:900});a.audit(u.Username,"login","auth","");out(w,u);return}
@@ -133,7 +140,7 @@ func (a *App) serve(w http.ResponseWriter,r *http.Request){
  if path=="/api/users"&&m=="POST"&&u.Role=="admin"{var v struct{Username,Name,Role,Scope,Password string};if !read(w,r,&v){return};_,ok:=policy[v.Role];if !ok||v.Username==""||len(v.Password)<12||v.Username=="admin"||((v.Role=="manager"||v.Role=="supervisor"||v.Role=="staff")&&strings.TrimSpace(v.Scope)==""){fail(w,400,"invalid account, role, scope or password");return};h,e:=bcrypt.GenerateFromPassword([]byte(v.Password),12);if e!=nil{fail(w,400,"invalid password");return};a.write(w,u,"user-create",v.Username,"INSERT INTO users(username,name,role,scope,password_hash) VALUES(?,?,?,?,?)",v.Username,v.Name,v.Role,v.Scope,string(h));return}
  if path=="/api/users/disable"&&m=="POST"&&u.Role=="admin"{var v struct{Username string};if !read(w,r,&v){return};if v.Username=="admin"{fail(w,400,"bootstrap admin cannot be disabled");return};a.write(w,u,"user-disable",v.Username,"UPDATE users SET enabled=0 WHERE username=?",v.Username);return}
  if path=="/api/audit"&&m=="GET"&&u.Role=="admin"{a.query(w,"SELECT * FROM audit ORDER BY id DESC LIMIT 2000");return}
- if path=="/api/status"&&m=="GET"&&u.Role=="admin"{out(w,map[string]any{"version":"0.3.1","uptime_seconds":int(time.Since(a.started).Seconds()),"database":a.cfg.Database});return}
+ if path=="/api/status"&&m=="GET"&&u.Role=="admin"{out(w,map[string]any{"version":"0.4.0","uptime_seconds":int(time.Since(a.started).Seconds()),"database":a.cfg.Database});return}
  if a.nativeProject(w,r,u){return}
  if a.workbookRoute(w,r,u){return}
  if a.planner(w,r,u){return}
